@@ -518,6 +518,7 @@ async function humanDefFire(kind) {
 // ---------- panels ----------
 function refresh() {
   if (!S) return;
+  R.invalidate();
   if (!UI.busy) saveGame();
   $('turnLabel').textContent = `Turn ${S.turn}`;
   const pl = $('phaseLabel');
@@ -673,6 +674,7 @@ function boot() {
   const cv = $('board'), tip = $('tooltip');
   cv.addEventListener('mousemove', e => {
     const b = cv.getBoundingClientRect(), h = R.pick(e.clientX - b.left, e.clientY - b.top);
+    if (h?.c !== UI.hover?.c || h?.r !== UI.hover?.r) R.invalidate();
     UI.hover = h;
     const html = tooltipFor(h);
     if (html) {
@@ -682,7 +684,7 @@ function boot() {
       tip.style.top = Math.min(y, b.height - tip.offsetHeight - 8) + 'px';
     } else tip.classList.add('hidden');
   });
-  cv.addEventListener('mouseleave', () => { UI.hover = null; tip.classList.add('hidden'); });
+  cv.addEventListener('mouseleave', () => { UI.hover = null; tip.classList.add('hidden'); R.invalidate(); });
   cv.addEventListener('click', e => {
     const b = cv.getBoundingClientRect();
     onBoardClick(R.pick(e.clientX - b.left, e.clientY - b.top));

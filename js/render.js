@@ -1,16 +1,49 @@
 'use strict';
 const SQ3 = Math.sqrt(3);
+const PULSE_MS = 66;   // pulsing highlights redraw at ~15 fps; moving things get every frame
 
 const R = {
   cv: null, ctx: null, s: 24, ox: 0, oy: 0, w: 0, h: 0, dpr: 1, fx: [], cache: null, cacheFor: null,
+  sprites: new Map(), raf: 0, dirty: true, paused: false, moving: 0, lastDraw: 0,
 
   init(cv) {
     this.cv = cv; this.ctx = cv.getContext('2d');
     new ResizeObserver(() => this.resize()).observe(cv.parentElement);
     this.resize();
-    const loop = () => { this.draw(); requestAnimationFrame(loop); };
-    requestAnimationFrame(loop);
+    // Freeze the board while a menu covers it, so its backdrop blur isn't recomputed every frame.
+    const modals = [...document.querySelectorAll('.modal')];
+    const sync = () => {
+      const p = modals.some(m => !m.classList.contains('hidden'));
+      if (p !== this.paused) { this.paused = p; this.invalidate(); }
+    };
+    for (const m of modals) new MutationObserver(sync).observe(m, { attributes: true, attributeFilter: ['class'] });
+    sync();
+    // Sprites drawn before the web fonts arrive would keep the fallback font, so rebuild them.
+    document.fonts?.addEventListener('loadingdone', () => { this.sprites.clear(); this.invalidate(); });
   },
+
+  // ---------- frame scheduling ----------
+  // Nothing redraws unless state changed (invalidate) or something is moving or pulsing.
+  invalidate() { this.dirty = true; this.requestFrame(); },
+  requestFrame() { if (!this.raf) this.raf = requestAnimationFrame(t => this.frame(t)); },
+  frame(now) {
+    this.raf = 0;
+    const motion = this.fx.length > 0 || this.moving > 0;
+    const live = !this.paused && (motion || this.needsPulse());
+    if (this.dirty || (live && (motion || now - this.lastDraw >= PULSE_MS))) {
+      this.dirty = false; this.lastDraw = now; this.draw(now);
+    }
+    if (live) this.requestFrame();
+  },
+  needsPulse() {
+    if (!S || S.over) return false;
+    const ph = S.phase;
+    return (S.ogre.placed && S.ogre.treads > 0)
+      || (ph === 'setupOgre' && ctl('ogre') === 'human')
+      || (ph === 'ogreFire' && UI.wSel.size > 0)
+      || (ph === 'defFire' && UI.selSet.size > 0);
+  },
+  snap(v) { return Math.round(v * this.dpr) / this.dpr; },
 
   resize() {
     const b = this.cv.parentElement.getBoundingClientRect();
@@ -22,7 +55,8 @@ const R = {
     this.s = Math.max(8, Math.min((this.w - pad * 2) / (1.5 * COLS + 0.5), (this.h - pad * 2) / (SQ3 * (ROWS + 0.5))));
     const mw = this.s * (1.5 * COLS + 0.5), mh = this.s * SQ3 * (ROWS + 0.5);
     this.ox = (this.w - mw) / 2; this.oy = (this.h - mh) / 2;
-    this.cache = null;
+    this.cache = null; this.sprites.clear();
+    this.invalidate();
   },
 
   center(c, r) {
@@ -84,16 +118,15 @@ const R = {
   },
 
   // ---------- frame ----------
-  draw() {
+  draw(now = performance.now()) {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#06090c'; ctx.fillRect(0, 0, this.w, this.h);
     if (!S) return;
     if (!this.cache || this.cacheFor !== S.map) this.buildCache();
     ctx.drawImage(this.cache, 0, 0, this.w, this.h);
-    const now = performance.now();
     this.drawOverlays(now);
-    for (const u of S.units) if (u.alive) this.drawUnit(u, now);
+    for (const u of S.units) if (u.alive) this.drawUnit(u);
     if (S.ogre.placed) this.drawOgre(now);
     this.drawFx(now);
     if (UI.hover) {
@@ -167,14 +200,35 @@ const R = {
       this.fillHex(S.ogre.c, S.ogre.r, `rgba(255,214,74,${0.1 + 0.15 * pulse})`, `rgba(255,214,74,${0.6 + 0.4 * pulse})`, 3);
   },
 
-  drawUnit(u, now) {
-    const ctx = this.ctx, { x, y } = this.pos(u), s = this.s * 0.64;
+  drawUnit(u) {
+    const { x, y } = this.pos(u);
     const ph = S.phase, human = ctl('def') === 'human' && !UI.busy;
-    const selected = UI.selUnit === u || UI.selSet.has(u);
-    let ready = false, spent = false;
-    if (human && (ph === 'defMove' || ph === 'defGev')) { ready = canMoveNow(u); spent = !ready && T(u).mov > 0; }
-    if (human && ph === 'defFire') { ready = canFire(u); spent = u.fired; }
-    ctx.save(); ctx.translate(x, y);
+    let state = 'idle';
+    if (UI.selUnit === u || UI.selSet.has(u)) state = 'sel';
+    else if (human && (ph === 'defMove' || ph === 'defGev')) state = canMoveNow(u) ? 'ready' : T(u).mov > 0 ? 'spent' : 'idle';
+    else if (human && ph === 'defFire') state = canFire(u) ? 'ready' : u.fired ? 'spent' : 'idle';
+    const spr = this.sprite(`u|${u.type}|${u.squads}|${state}|${u.disabled ? 1 : 0}`, this.s * 0.64 + 18,
+      ctx => this.paintToken(ctx, u, state, this.s * 0.64));
+    this.ctx.drawImage(spr.cv, this.snap(x) - spr.half, this.snap(y) - spr.half, spr.size, spr.size);
+  },
+
+  // Renders once into an offscreen canvas at device resolution; reused until resize or font load.
+  sprite(key, radius, paint) {
+    let spr = this.sprites.get(key);
+    if (spr) return spr;
+    const px = Math.ceil(radius * this.dpr), half = px / this.dpr;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = px * 2;
+    const ctx = cv.getContext('2d');
+    ctx.scale(this.dpr, this.dpr); ctx.translate(half, half);
+    paint(ctx);
+    spr = { cv, half, size: half * 2 };
+    this.sprites.set(key, spr);
+    return spr;
+  },
+
+  paintToken(ctx, u, state, s) {
+    const selected = state === 'sel', ready = state === 'ready', spent = state === 'spent';
     if (selected) {
       ctx.shadowColor = '#ffd64a'; ctx.shadowBlur = 16;
     } else { ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2; }
@@ -202,7 +256,6 @@ const R = {
       ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.max(7, s * 0.36)}px "Chakra Petch", sans-serif`;
       ctx.fillText('DISABLED', 0, 1); ctx.restore();
     }
-    ctx.restore();
   },
 
   roundRect(ctx, x, y, w, h, r) {
@@ -258,19 +311,38 @@ const R = {
   },
 
   drawOgre(now) {
-    const ctx = this.ctx, o = S.ogre, { x, y } = this.pos(o), s = this.s;
+    const ctx = this.ctx, o = S.ogre, pos = this.pos(o), s = this.s;
+    const x = this.snap(pos.x), y = this.snap(pos.y);
     const pulse = 0.5 + 0.5 * Math.sin(now / 400);
     const dead = o.treads <= 0;
-    const glow = ctx.createRadialGradient(x, y, s * 0.3, x, y, s * 1.8);
-    glow.addColorStop(0, `rgba(255,90,40,${dead ? 0.1 : 0.25 + 0.15 * pulse})`); glow.addColorStop(1, 'rgba(255,90,40,0)');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x, y, s * 1.8, 0, Math.PI * 2); ctx.fill();
-    this.hexPath(ctx, x, y, s * 0.96);
-    const g = ctx.createLinearGradient(x, y - s, x, y + s);
+    const glow = this.sprite('glow', s * 1.8, c => {
+      const g = c.createRadialGradient(0, 0, s * 0.3, 0, 0, s * 1.8);
+      g.addColorStop(0, 'rgb(255,90,40)'); g.addColorStop(1, 'rgba(255,90,40,0)');
+      c.fillStyle = g; c.beginPath(); c.arc(0, 0, s * 1.8, 0, Math.PI * 2); c.fill();
+    });
+    ctx.globalAlpha = dead ? 0.1 : 0.25 + 0.15 * pulse;
+    ctx.drawImage(glow.cv, x - glow.half, y - glow.half, glow.size, glow.size);
+    ctx.globalAlpha = 1;
+    const body = this.sprite(`ogre|${dead ? 1 : 0}|${o.spec.label}`, s + 2, c => this.paintOgre(c, o, dead, s));
+    ctx.drawImage(body.cv, x - body.half, y - body.half, body.size, body.size);
+    // tread bar
+    const bw = s * 1.3, bh = Math.max(3, s * 0.12), bx = x - bw / 2, by = y + s * 0.62;
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(bx, by, bw, bh);
+    const p = o.treads / o.treadsMax;
+    ctx.fillStyle = p > 0.66 ? '#5dff9a' : p > 0.33 ? '#ffc24a' : '#ff4b3e'; ctx.fillRect(bx, by, bw * p, bh);
+    if (S.phase === 'defFire' && ctl('def') === 'human' && UI.selSet.size) {
+      ctx.strokeStyle = '#ffd64a'; ctx.lineWidth = 2; this.hexPath(ctx, x, y, s * 1.05 + pulse * 3); ctx.stroke();
+    }
+  },
+
+  paintOgre(ctx, o, dead, s) {
+    this.hexPath(ctx, 0, 0, s * 0.96);
+    const g = ctx.createLinearGradient(0, -s, 0, s);
     g.addColorStop(0, dead ? '#5a3a30' : '#ff6a3d'); g.addColorStop(1, dead ? '#2a1a14' : '#7a160a');
     ctx.fillStyle = g; ctx.fill();
     ctx.strokeStyle = '#ffc2a0'; ctx.lineWidth = 2; ctx.stroke();
     // silhouette
-    ctx.save(); ctx.translate(x, y); const k = s * 0.8;
+    const k = s * 0.8;
     ctx.fillStyle = '#1b0805'; ctx.strokeStyle = '#1b0805'; ctx.lineCap = 'round';
     ctx.fillRect(-0.75 * k, 0.05 * k, 1.5 * k, 0.32 * k);
     ctx.fillStyle = '#3a120a'; for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc(-0.6 * k + i * 0.3 * k, 0.4 * k, 0.09 * k, 0, Math.PI * 2); ctx.fill(); }
@@ -283,15 +355,6 @@ const R = {
     ctx.beginPath(); ctx.moveTo(0.35 * k, -0.08 * k); ctx.lineTo(0.75 * k, -0.08 * k); ctx.moveTo(-0.5 * k, -0.08 * k); ctx.lineTo(-0.8 * k, -0.2 * k); ctx.stroke();
     ctx.fillStyle = '#ffe3d2'; ctx.font = `700 ${Math.max(8, s * 0.3)}px "Chakra Petch", sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(o.spec.label, 0, -0.72 * k);
-    ctx.restore();
-    // tread bar
-    const bw = s * 1.3, bh = Math.max(3, s * 0.12), bx = x - bw / 2, by = y + s * 0.62;
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(bx, by, bw, bh);
-    const p = o.treads / o.treadsMax;
-    ctx.fillStyle = p > 0.66 ? '#5dff9a' : p > 0.33 ? '#ffc24a' : '#ff4b3e'; ctx.fillRect(bx, by, bw * p, bh);
-    if (S.phase === 'defFire' && ctl('def') === 'human' && UI.selSet.size) {
-      ctx.strokeStyle = '#ffd64a'; ctx.lineWidth = 2; this.hexPath(ctx, x, y, s * 1.05 + pulse * 3); ctx.stroke();
-    }
   },
 
   // ---------- effects ----------
@@ -330,17 +393,21 @@ const R = {
   },
 
   async animateMove(e, path, dur = 150) {
-    for (const h of path) {
-      e.anim = { c0: e.c, r0: e.r, c1: h.c, r1: h.r, t0: performance.now(), dur };
-      await sleep(dur);
-      e.c = h.c; e.r = h.r; e.anim = null;
-      e === S.ogre ? SFX.stomp() : SFX.move();
-    }
+    this.moving++; this.requestFrame();
+    try {
+      for (const h of path) {
+        e.anim = { c0: e.c, r0: e.r, c1: h.c, r1: h.r, t0: performance.now(), dur };
+        await sleep(dur);
+        e.c = h.c; e.r = h.r; e.anim = null;
+        e === S.ogre ? SFX.stomp() : SFX.move();
+      }
+    } finally { this.moving--; this.invalidate(); }
   },
   async shot(from, to, color, heavy) {
     const a = this.pos(from), b = this.pos(to);
     const dur = 160 + Math.hypot(b.x - a.x, b.y - a.y) * 0.6;
     this.fx.push({ type: 'shot', x0: a.x, y0: a.y, x1: b.x, y1: b.y, t0: performance.now(), dur, color, heavy });
+    this.requestFrame();
     SFX.shot(heavy);
     await sleep(dur);
   },
@@ -353,10 +420,12 @@ const R = {
     const { x, y } = this.pos(e);
     const parts = Array.from({ length: 18 }, () => ({ a: Math.random() * Math.PI * 2, v: 0.4 + Math.random() * 1.2, h: Math.random() * 120 }));
     this.fx.push({ type: 'boom', x, y, t0: performance.now(), dur: 700, size, parts });
+    this.requestFrame();
     SFX.boom();
   },
   floatText(e, text, color) {
     const { x, y } = this.pos(e);
     this.fx.push({ type: 'text', x, y: y - this.s * 0.4, text, color, t0: performance.now(), dur: 1500 });
+    this.requestFrame();
   },
 };

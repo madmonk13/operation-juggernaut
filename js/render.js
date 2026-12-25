@@ -5,6 +5,7 @@ const PULSE_MS = 66;   // pulsing highlights redraw at ~15 fps; moving things ge
 const R = {
   cv: null, ctx: null, s: 24, ox: 0, oy: 0, w: 0, h: 0, dpr: 1, fx: [], cache: null, cacheFor: null,
   sprites: new Map(), raf: 0, dirty: true, paused: false, moving: 0, lastDraw: 0,
+  low: false,   // low-quality mode: 1x resolution, no glow, no pulsing, simpler effects
 
   init(cv) {
     this.cv = cv; this.ctx = cv.getContext('2d');
@@ -35,8 +36,9 @@ const R = {
     }
     if (live) this.requestFrame();
   },
+  setLow(on) { this.low = on; this.resize(); },
   needsPulse() {
-    if (!S || S.over) return false;
+    if (this.low || !S || S.over) return false;
     const ph = S.phase;
     return (S.ogre.placed && S.ogre.treads > 0)
       || (ph === 'setupOgre' && ctl('ogre') === 'human')
@@ -47,7 +49,7 @@ const R = {
 
   resize() {
     const b = this.cv.parentElement.getBoundingClientRect();
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = this.low ? 1 : window.devicePixelRatio || 1;
     this.w = b.width; this.h = b.height;
     this.cv.width = Math.round(b.width * this.dpr); this.cv.height = Math.round(b.height * this.dpr);
     this.cv.style.width = b.width + 'px'; this.cv.style.height = b.height + 'px';
@@ -144,7 +146,7 @@ const R = {
   },
 
   drawOverlays(now) {
-    const ctx = this.ctx, pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    const ctx = this.ctx, pulse = this.low ? 0.5 : 0.5 + 0.5 * Math.sin(now / 260);
     const ph = S.phase;
     // Juggernaut entry edge
     if (ph === 'setupDef' || ph === 'setupOgre') {
@@ -313,16 +315,9 @@ const R = {
   drawOgre(now) {
     const ctx = this.ctx, o = S.ogre, pos = this.pos(o), s = this.s;
     const x = this.snap(pos.x), y = this.snap(pos.y);
-    const pulse = 0.5 + 0.5 * Math.sin(now / 400);
+    const pulse = this.low ? 0.5 : 0.5 + 0.5 * Math.sin(now / 400);
     const dead = o.treads <= 0;
-    const glow = this.sprite('glow', s * 1.8, c => {
-      const g = c.createRadialGradient(0, 0, s * 0.3, 0, 0, s * 1.8);
-      g.addColorStop(0, 'rgb(255,90,40)'); g.addColorStop(1, 'rgba(255,90,40,0)');
-      c.fillStyle = g; c.beginPath(); c.arc(0, 0, s * 1.8, 0, Math.PI * 2); c.fill();
-    });
-    ctx.globalAlpha = dead ? 0.1 : 0.25 + 0.15 * pulse;
-    ctx.drawImage(glow.cv, x - glow.half, y - glow.half, glow.size, glow.size);
-    ctx.globalAlpha = 1;
+    if (!this.low) this.drawGlow(x, y, dead, pulse);
     const body = this.sprite(`ogre|${dead ? 1 : 0}|${o.spec.label}`, s + 2, c => this.paintOgre(c, o, dead, s));
     ctx.drawImage(body.cv, x - body.half, y - body.half, body.size, body.size);
     // tread bar
@@ -333,6 +328,18 @@ const R = {
     if (S.phase === 'defFire' && ctl('def') === 'human' && UI.selSet.size) {
       ctx.strokeStyle = '#ffd64a'; ctx.lineWidth = 2; this.hexPath(ctx, x, y, s * 1.05 + pulse * 3); ctx.stroke();
     }
+  },
+
+  drawGlow(x, y, dead, pulse) {
+    const ctx = this.ctx, s = this.s;
+    const glow = this.sprite('glow', s * 1.8, c => {
+      const g = c.createRadialGradient(0, 0, s * 0.3, 0, 0, s * 1.8);
+      g.addColorStop(0, 'rgb(255,90,40)'); g.addColorStop(1, 'rgba(255,90,40,0)');
+      c.fillStyle = g; c.beginPath(); c.arc(0, 0, s * 1.8, 0, Math.PI * 2); c.fill();
+    });
+    ctx.globalAlpha = dead ? 0.1 : 0.25 + 0.15 * pulse;
+    ctx.drawImage(glow.cv, x - glow.half, y - glow.half, glow.size, glow.size);
+    ctx.globalAlpha = 1;
   },
 
   paintOgre(ctx, o, dead, s) {
@@ -366,15 +373,16 @@ const R = {
       if (f.type === 'shot') {
         const hx = f.x0 + (f.x1 - f.x0) * p, hy = f.y0 + (f.y1 - f.y0) * p;
         const tx = f.x0 + (f.x1 - f.x0) * Math.max(0, p - 0.25), ty = f.y0 + (f.y1 - f.y0) * Math.max(0, p - 0.25);
-        const g = ctx.createLinearGradient(tx, ty, hx, hy);
-        g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, f.color);
-        ctx.strokeStyle = g; ctx.lineWidth = f.heavy ? 4 : 2.2; ctx.lineCap = 'round';
+        let stroke = f.color;
+        if (!this.low) { stroke = ctx.createLinearGradient(tx, ty, hx, hy); stroke.addColorStop(0, 'rgba(255,255,255,0)'); stroke.addColorStop(1, f.color); }
+        ctx.strokeStyle = stroke; ctx.lineWidth = f.heavy ? 4 : 2.2; ctx.lineCap = 'round';
         ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
         ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(hx, hy, f.heavy ? 3.5 : 2, 0, Math.PI * 2); ctx.fill();
       } else if (f.type === 'boom') {
         const r = this.s * (0.3 + p * f.size);
         ctx.fillStyle = `rgba(255,${Math.floor(200 - 150 * p)},60,${0.8 * (1 - p)})`;
         ctx.beginPath(); ctx.arc(f.x, f.y, r, 0, Math.PI * 2); ctx.fill();
+        if (this.low) continue;
         ctx.strokeStyle = `rgba(255,240,200,${1 - p})`; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(f.x, f.y, r * 1.4, 0, Math.PI * 2); ctx.stroke();
         for (const q of f.parts) {
@@ -384,8 +392,10 @@ const R = {
       } else if (f.type === 'text') {
         ctx.font = `700 ${Math.max(11, this.s * 0.45)}px "Chakra Petch", sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3; ctx.strokeStyle = `rgba(0,0,0,${0.8 * (1 - p)})`;
-        ctx.strokeText(f.text, f.x, f.y - p * this.s * 1.2);
+        if (!this.low) {
+          ctx.lineWidth = 3; ctx.strokeStyle = `rgba(0,0,0,${0.8 * (1 - p)})`;
+          ctx.strokeText(f.text, f.x, f.y - p * this.s * 1.2);
+        }
         ctx.fillStyle = f.color; ctx.globalAlpha = 1 - p * p;
         ctx.fillText(f.text, f.x, f.y - p * this.s * 1.2); ctx.globalAlpha = 1;
       }

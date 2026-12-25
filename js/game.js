@@ -694,6 +694,17 @@ function boot() {
   $('btnEndPhase').onclick = () => { SFX.ensure(); finishHuman(); };
   $('btnMenu').onclick = openMenu;
   $('btnHelp').onclick = () => $('help').classList.remove('hidden');
+  const QUALITY_KEY = 'juggernaut.lowQuality';
+  const setQuality = low => {
+    R.setLow(low);
+    document.body.classList.toggle('lowfx', low);
+    $('btnQuality').textContent = low ? 'Graphics: Low' : 'Graphics: High';
+    try { localStorage.setItem(QUALITY_KEY, low ? '1' : '0'); } catch (e) { /* not persisted */ }
+  };
+  let savedLow = null;
+  try { savedLow = localStorage.getItem(QUALITY_KEY); } catch (e) { /* storage blocked */ }
+  setQuality(savedLow === '1');
+  $('btnQuality').onclick = () => setQuality(!R.low);
   $('btnSound').onclick = () => { SFX.on = !SFX.on; $('btnSound').textContent = SFX.on ? 'Sound on' : 'Sound off'; SFX.ensure(); };
   $('btnStart').onclick = () => { SFX.ensure(); closeMenu(); newGame(readMenu()); };
   $('btnResume').onclick = closeMenu;

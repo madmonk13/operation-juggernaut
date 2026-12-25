@@ -107,6 +107,17 @@ The game autosaves to your browser's `localStorage` after every move, every shot
 
 To resume, reload the page and choose **Continue saved battle** from the menu. There is one save slot per browser, and it's cleared when the battle ends.
 
+## Graphics quality
+
+The **Graphics: High / Low** button in the top bar switches to a lighter mode for older hardware. Low quality:
+
+- renders the board at 1× resolution, even on high-density screens
+- turns off the Juggernaut's glow and all pulsing highlights, so the board only redraws when something changes
+- simplifies shots, explosions and floating text
+- removes the menu's background blur, large drop shadows, and interface transitions
+
+The setting is remembered in this browser.
+
 ## Project layout
 
 ```

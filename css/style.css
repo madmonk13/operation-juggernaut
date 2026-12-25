@@ -181,6 +181,12 @@ th { color: var(--muted); font-weight: 400; }
 .units td:first-child { text-align: left; font-family: var(--head); }
 td.X { color: var(--ok); } td.D { color: var(--warn); } td.NE { color: #4d5d6b; }
 
+/* ---------- low quality: drop costly compositing effects ---------- */
+body.lowfx .modal { backdrop-filter: none; background: rgba(3,5,8,.92); }
+body.lowfx .card, body.lowfx .banner, body.lowfx .tooltip, body.lowfx .wbox.sel { box-shadow: none; }
+body.lowfx .brand, body.lowfx .menu .title h1 { text-shadow: none; }
+body.lowfx *, body.lowfx *::before, body.lowfx *::after { transition: none !important; animation: none !important; }
+
 @media (max-width: 900px) {
   body { overflow: auto; grid-template-rows: auto auto; }
   .topbar { flex-wrap: wrap; gap: 8px; }
